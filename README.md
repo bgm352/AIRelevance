@@ -1,32 +1,22 @@
-# AI Relevance Tool
+# Passage Relevance & AEO/GEO Gap Analyzer
 
-## Overview
+A lightweight Python and Streamlit prototype for evaluating **passage-level search relevance**, **audience intent alignment**, and **competitor content gaps** across traditional search and AI answer engines (ChatGPT, Perplexity, Gemini, and Google AI Overviews).
 
-This Streamlit app is designed for advanced SEO and content optimization using AI. It allows you to upload a CSV of search queries and their types, then queries multiple large language models (OpenAI GPT-4, Google Gemini, Anthropic Claude) for each query. The app collects and analyzes the responses, providing insights such as response quality, length, topic analysis, and type-specific metrics. Additionally, it supports extracting passages from URLs, scoring their semantic relevance to queries, and using AI to suggest improved, more relevant passages.
+## Why I Built This
+Modern search engines and LLM answer engines retrieve and cite specific content chunks rather than scoring pages solely as flat documents—especially in healthcare and regulated industries where patient intent, insurance specificity, and clinical accuracy matter. This tool benchmarks how strongly a page's passages align with a target query and audience context relative to top-ranking competitors.
 
-## Features
+## Workflow
+1. **Query & Audience Framing:** Combine target search queries with specific patient or user context (e.g., insurance coverage, condition-specific intent).
+2. **Passage Extraction & Scoring (No API Key Required):** Extracts clean body passages (`35–200` words) from your URL and competitor URLs, scoring each chunk using TF-IDF n-gram cosine similarity and query-term coverage.
+3. **Competitor Gap Comparison:** Ranks top passages side-by-side so content and SEO teams can spot missing subtopics or weak sections.
+4. **Optional Editorial Recommendations:** Uses an optional OpenAI API key to suggest concise, compliance-aware revisions for low-scoring passages without introducing unverified claims.
 
-- **CSV Upload:** Accepts CSV files with `query` and `type` columns.
-- **Multi-LLM Queries:** Supports querying OpenAI, Google Gemini, and Anthropic Claude (API keys required).
-- **Response Analysis:** Measures quality, length, and success rates of LLM responses.
-- **Type-Specific Insights:** Breaks down results by query intent (informational, transactional, etc.).
-- **Passage Extraction:** Extracts and cleans passages from your and competitor URLs.
-- **Semantic Scoring:** Vectorizes and scores passages for semantic relevance to the query.
-- **AI Optimization:** Uses GPT-4 to suggest improved passages based on query and competitor content.
-- **Visualizations:** Displays query type distributions and other analytics.
+## Tech Stack
+- **Python** (`pandas`, `scikit-learn`, `beautifulsoup4`, `requests`)
+- **Streamlit** (interactive UI and one-click sample dataset mode)
+- **OpenAI API** (optional Step 3 editorial drafting)
 
-## Requirements
-
-- **Python 3.8+**
-- **Dependencies:**
-  - streamlit
-  - pandas
-  - numpy
-  - sentence-transformers
-  - scikit-learn
-  - plotly
-  - nltk
-  - requests
-  - beautifulsoup4
-  - openai
-  - google-generativeai
+## Quick Start
+```bash
+pip install streamlit pandas scikit-learn beautifulsoup4 requests openai
+streamlit run app.py
