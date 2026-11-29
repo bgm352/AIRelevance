@@ -1,166 +1,261 @@
-import streamlit as st
-import pandas as pd
-import numpy as np
-from sentence_transformers import SentenceTransformer
-from sklearn.metrics.pairwise import cosine_similarity
-import requests
+import io
 import re
-from typing import List, Dict, Optional
+from typing import List, Dict
+import pandas as pd
+import requests
 from bs4 import BeautifulSoup
+import streamlit as st
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
 
-# --- Configuration ---
 st.set_page_config(
-    page_title="Relevance Engineering Tool",
-    page_icon="🤖",
-    layout="wide"
+    page_title="Passage Relevance & AEO/GEO Gap Analyzer",
+    page_icon="🔍",
+    layout="wide",
 )
 
-# --- Safe import for BeautifulSoup ---
-try:
-    from bs4 import BeautifulSoup
-    BEAUTIFULSOUP_AVAILABLE = True
-except ImportError:
-    BEAUTIFULSOUP_AVAILABLE = False
-    st.warning("beautifulsoup4 not installed. Passage extraction from URLs will be disabled.")
+# --- Header & Framing ---
+st.title("Passage Relevance & AEO/GEO Gap Analyzer")
+st.markdown(
+    """
+    Evaluate how well page passages align with **search query intent**, **audience context**, 
+    and **competitor coverage** for modern search and AI answer engine retrieval.
+    """
+)
 
-# --- Load model ---
-@st.cache_resource
-def load_model():
-    return SentenceTransformer('all-MiniLM-L6-v2')
-
-# --- Extract passages from URL ---
-def extract_passages_from_url(url: str, max_length: int = 200) -> List[str]:
-    if not BEAUTIFULSOUP_AVAILABLE:
-        st.warning("beautifulsoup4 not installed. Cannot extract passages from URLs.")
-        return []
-    try:
-        resp = requests.get(url, timeout=10)
-        soup = BeautifulSoup(resp.text, 'html.parser')
-        for tag in soup(['script', 'style', 'noscript']):
-            tag.decompose()
-        text = soup.get_text(separator=' ')
-        sentences = re.split(r'(?<=[.!?]) +', text)
-        passages = []
-        current = ''
-        for sent in sentences:
-            if len(current) + len(sent) < max_length:
-                current += ' ' + sent
-            else:
-                if current.strip():
-                    passages.append(current.strip())
-                current = sent
-        if current.strip():
-            passages.append(current.strip())
-        passages = [p for p in passages if len(p) > 40]
-        return passages
-    except Exception as e:
-        st.warning(f"Could not extract from {url}: {e}")
-        return []
-
-# --- Vectorize and score passages ---
-def vectorize_and_score(query: str, passages: List[str], model):
-    if not passages:
-        return []
-    query_emb = model.encode([query])
-    passage_embs = model.encode(passages)
-    scores = cosine_similarity(query_emb, passage_embs)[0]
-    return list(zip(passages, scores))
-
-# --- Suggest improved passage ---
-def suggest_improved_passage(query: str, competitor_passage: str, your_passage: str, openai_key: str, demographics: str = ""):
-    if not openai_key:
-        return "OpenAI API key required for optimization."
-    try:
-        import openai
-        prompt = (
-            f"Query: {query}\n\n"
-            f"Target patient demographics: {demographics}\n\n"
-            f"Competitor's top passage:\n{competitor_passage}\n\n"
-            f"Your current passage:\n{your_passage}\n\n"
-            "Rewrite your passage to be more relevant to the query and competitive with the top passage, "
-            "while maintaining your unique voice and accuracy. "
-            "Tailor the language and content to the specified patient demographics."
-        )
-        client = openai.OpenAI(api_key=openai_key)
-        response = client.chat.completions.create(
-            model="gpt-4",
-            messages=[
-                {"role": "system", "content": "You are an expert SEO content editor."},
-                {"role": "user", "content": prompt}
-            ],
-            max_tokens=500,
-            temperature=0.7
-        )
-        return response.choices[0].message.content.strip()
-    except ImportError:
-        return "openai library not installed."
-    except Exception as e:
-        return f"Error: {str(e)}"
-
-# --- Main App ---
-def main():
-    st.title("Relevance Engineering Tool")
-    st.markdown("""
-        **Workflow:**
-        1. Enter your target query and upload a CSV of ranking URLs.
-        2. Extract and score passages from your and competitors' pages.
-        3. Use AI to rewrite your passages for better relevance.
-    """)
-
-    query = st.text_input("Enter your target query:")
-    openai_key = st.text_input("OpenAI API Key (for optimization):", type="password", key="openai_key")
-    demographics = st.text_input("Patient demographics (e.g., 'adults with asthma, uninsured patients'):", key="demographics")
-
-    uploaded_file = st.file_uploader(
-        "Upload CSV with ranking URLs (columns: query, your_url, competitor_urls)",
-        type="csv"
+with st.expander("How Passage Scoring Works (Methodology)", expanded=False):
+    st.markdown(
+        """
+        1. **Passage Extraction:** Parses clean `<p>` and `<li>` blocks (35–180 words) to mirror chunk-level retrieval used by search engines and LLM answer engines.
+        2. **Intent & Audience Alignment:** Scores each passage against the target query plus patient/audience context using TF-IDF cosine similarity and exact key-term overlap.
+        3. **Competitor Gap Detection:** Compares your top-scoring passages against competing URLs to surface missing subtopics or low-coverage passages.
+        4. **Optional Draft Suggestions:** If an OpenAI API key is provided, generates compliance-aware editorial recommendations for weak passages without altering clinical facts.
+        """
     )
 
-    if uploaded_file:
-        df = pd.read_csv(uploaded_file)
-        st.write("Data Preview:")
-        st.dataframe(df.head())
+# --- Sample Data Helper ---
+SAMPLE_CSV_TEXT = """query,your_url,competitor_urls
+"how to find a therapist covered by insurance","https://headway.co/resources/how-to-find-a-therapist-covered-by-insurance","https://www.psychologytoday.com/us/basics/therapy/how-to-find-a-therapist,https://www.nami.org/your-journey/individuals-with-mental-illness/finding-a-mental-health-professional/"
+"therapy for anxiety covered by Aetna","https://headway.co/providers/anxiety/aetna","https://www.zocdoc.com/therapists/aetna,https://www.betterhelp.com/advice/therapy/does-insurance-cover-therapy/"
+"""
 
-        model = load_model()
+# --- Sidebar Inputs ---
+st.sidebar.header("Configuration")
+use_sample = st.sidebar.button("Load Sample Healthcare Dataset")
 
-        for idx, row in df.iterrows():
-            query = row['query'] if 'query' in df.columns else query
-            your_url = row['your_url']
-            competitor_urls = row['competitor_urls'].split('|') if 'competitor_urls' in df.columns else []
+if "demo_loaded" not in st.session_state:
+    st.session_state.demo_loaded = False
+if use_sample:
+    st.session_state.demo_loaded = True
 
-            st.subheader(f"Query: {query}")
-            st.write(f"Your URL: {your_url}")
-            st.write("Competitor URLs:")
-            st.write(competitor_urls)
+default_query = (
+    "how to find a therapist covered by insurance"
+    if st.session_state.demo_loaded
+    else ""
+)
+default_audience = (
+    "adults seeking in-network mental health care, cost-conscious patients"
+    if st.session_state.demo_loaded
+    else ""
+)
 
-            # Extract your passages
-            your_passages = extract_passages_from_url(your_url)
-            st.write("Your passages:")
-            st.write(your_passages)
+target_query = st.text_input(
+    "Target Query",
+    value=default_query,
+    placeholder="e.g., how to find a therapist covered by insurance",
+)
 
-            # Extract competitor passages
-            comp_passages = []
-            for url in competitor_urls:
-                passages = extract_passages_from_url(url)
-                comp_passages.extend(passages)
-            st.write("Competitor passages (first 10):")
-            st.write(comp_passages[:10])
+patient_context = st.text_input(
+    "Audience / Patient Context (Optional)",
+    value=default_audience,
+    placeholder="e.g., adults with anxiety, uninsured or in-network patients",
+)
 
-            # Score your passages
-            your_scores = vectorize_and_score(query, your_passages, model) if your_passages else []
-            comp_scores = vectorize_and_score(query, comp_passages, model) if comp_passages else []
+uploaded_file = st.file_uploader(
+    "Upload CSV with Ranking URLs (columns: query, your_url, competitor_urls)",
+    type=["csv"],
+)
 
-            your_top = sorted(your_scores, key=lambda x: -x[1])[0] if your_scores else ("", 0)
-            comp_top = sorted(comp_scores, key=lambda x: -x[1])[0] if comp_scores else ("", 0)
+st.download_button(
+    label="Download Sample CSV Template",
+    data=SAMPLE_CSV_TEXT,
+    file_name="sample_urls.csv",
+    mime="text/csv",
+)
 
-            st.markdown(f"**Your top passage (score {your_top[1]:.2f}):**\n\n{your_top[0]}")
-            st.markdown(f"**Competitor's top passage (score {comp_top[1]:.2f}):**\n\n{comp_top[0]}")
+openai_api_key = st.sidebar.text_input(
+    "OpenAI API Key (Optional — for Step 3 Draft Suggestions)",
+    type="password",
+    help="Steps 1 and 2 run locally without an API key.",
+)
 
-            if st.button(f"Suggest Improved Passage for Query: {query}", key=f"improve_{idx}"):
-                improved = suggest_improved_passage(query, comp_top[0], your_top[0], openai_key, demographics)
-                st.markdown("**Improved Passage:**")
-                st.write(improved)
+# --- Extraction & Scoring Functions ---
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    )
+}
 
-if __name__ == "__main__":
-    main()
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def extract_passages(url: str) -> List[str]:
+    try:
+        resp = requests.get(url.strip(), headers=HEADERS, timeout=10)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
+            tag.decompose()
+
+        passages = []
+        for el in soup.find_all(["p", "li"]):
+            text = re.sub(r"\s+", " ", el.get_text(" ", strip=True))
+            word_count = len(text.split())
+            if 35 <= word_count <= 200:
+                passages.append(text)
+        return passages[:40]
+    except Exception as exc:
+        return [f"[Fetch error for {url}: {exc}]"]
+
+
+def score_passages(
+    passages: List[str], query: str, audience: str, source_label: str, url: str
+) -> List[Dict]:
+    valid_passages = [p for p in passages if not p.startswith("[Fetch error")]
+    if not valid_passages:
+        return []
+
+    combined_intent = f"{query} {audience}".strip()
+    corpus = [combined_intent] + valid_passages
+    vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
+    tfidf_matrix = vectorizer.fit_transform(corpus)
+    similarities = cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[1:]).flatten()
+
+    query_terms = set(re.findall(r"\b\w+\b", combined_intent.lower()))
+    rows = []
+    for passage, sim in zip(valid_passages, similarities):
+        passage_terms = set(re.findall(r"\b\w+\b", passage.lower()))
+        overlap = len(query_terms & passage_terms) / max(len(query_terms), 1)
+        composite = round((0.7 * float(sim) + 0.3 * overlap) * 100, 1)
+        rows.append(
+            {
+                "Source": source_label,
+                "URL": url,
+                "Relevance Score": composite,
+                "Semantic Similarity": round(float(sim) * 100, 1),
+                "Term Coverage %": round(overlap * 100, 1),
+                "Word Count": len(passage.split()),
+                "Passage": passage,
+            }
+        )
+    return rows
+
+
+# --- Execution ---
+df_input = None
+if uploaded_file is not None:
+    df_input = pd.read_csv(uploaded_file)
+elif st.session_state.demo_loaded:
+    df_input = pd.read_csv(io.StringIO(SAMPLE_CSV_TEXT))
+
+if df_input is not None:
+    st.subheader("1. Input URL Set")
+    st.dataframe(df_input, use_container_width=True)
+
+    selected_row = df_input.iloc[0]
+    active_query = target_query.strip() or str(selected_row["query"])
+    your_url = str(selected_row["your_url"]).strip()
+    comp_urls = [
+        u.strip()
+        for u in str(selected_row["competitor_urls"]).split(",")
+        if u.strip()
+    ]
+
+    if st.button("Run Passage Extraction & Scoring", type="primary"):
+        with st.spinner("Extracting and scoring passages..."):
+            all_rows = []
+            your_passages = extract_passages(your_url)
+            all_rows.extend(
+                score_passages(
+                    your_passages, active_query, patient_context, "Your Page", your_url
+                )
+            )
+            for idx, c_url in enumerate(comp_urls, start=1):
+                c_passages = extract_passages(c_url)
+                all_rows.extend(
+                    score_passages(
+                        c_passages,
+                        active_query,
+                        patient_context,
+                        f"Competitor {idx}",
+                        c_url,
+                    )
+                )
+
+        if not all_rows:
+            st.warning(
+                "No extractable passages were returned (some sites block automated requests). Try another URL set."
+            )
+        else:
+            results_df = pd.DataFrame(all_rows).sort_values(
+                by="Relevance Score", ascending=False
+            )
+            st.session_state["results_df"] = results_df
+            st.session_state["active_query"] = active_query
+
+if "results_df" in st.session_state:
+    results_df = st.session_state["results_df"]
+    st.subheader("2. Passage-Level Relevance Benchmark")
+
+    summary = (
+        results_df.groupby("Source", as_index=False)
+        .agg(
+            Passages_Analyzed=("Passage", "count"),
+            Avg_Score=("Relevance Score", "mean"),
+            Top_Passage_Score=("Relevance Score", "max"),
+        )
+        .round(1)
+    )
+    st.dataframe(summary, use_container_width=True)
+
+    st.markdown("**Top Ranked Passages Across Your Page vs. Competitors**")
+    st.dataframe(results_df, use_container_width=True)
+
+    # --- Optional Step 3: Compliance-Aware Draft Recommendations ---
+    st.subheader("3. Editorial Gap Recommendations (Optional)")
+    your_rows = results_df[results_df["Source"] == "Your Page"].sort_values(
+        by="Relevance Score", ascending=True
+    )
+    if your_rows.empty:
+        st.info("No passages extracted from Your Page to evaluate.")
+    else:
+        weakest_passage = your_rows.iloc[0]["Passage"]
+        st.caption(
+            f"Lowest-scoring passage on your page (Score: {your_rows.iloc[0]['Relevance Score']}):"
+        )
+        st.info(weakest_passage)
+
+        if not openai_api_key:
+            st.caption(
+                "Enter an OpenAI API key in the sidebar to generate a compliance-aware editorial revision for this passage."
+            )
+        elif st.button("Generate Editorial Improvement Suggestion"):
+            from openai import OpenAI
+
+            client = OpenAI(api_key=openai_api_key)
+            prompt = (
+                f"You are a senior healthcare SEO and AEO strategist. Improve the clarity and query alignment "
+                f"of the following passage for the query '{st.session_state['active_query']}' "
+                f"and audience '{patient_context}'. Keep all medical/insurance facts strictly accurate, "
+                f"avoid marketing hype or unverified claims, and keep it concise (60-110 words).\n\n"
+                f"Original passage:\n{weakest_passage}"
+            )
+            with st.spinner("Generating editorial draft..."):
+                response = client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.3,
+                )
+            st.success("Suggested Revision (for editorial/clinical review):")
+            st.write(response.choices[0].message.content)
 
