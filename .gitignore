@@ -1,0 +1,20 @@
+# Python & Streamlit caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.streamlit/secrets.toml
+
+# Virtual environments & local configs
+.venv/
+venv/
+env/
+.env
+.env.*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
